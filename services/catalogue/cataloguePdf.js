@@ -231,7 +231,6 @@ export async function renderCataloguePdf({ rows, fields, ctx, groupBy = "categor
       if (fields.deliveryPrices) {
         doc.fillColor(COLORS.muted).font("Helvetica").fontSize(8);
         if (r.delivery3 > 0) { doc.text(`${S.delivery3}: ${formatMoney(r.delivery3, ctx)}`, px - 20, py, { width: PRICE_COL + 20, align: "right" }); py += 11; }
-        if (r.delivery5 > 0) { doc.text(`${S.delivery5}: ${formatMoney(r.delivery5, ctx)}`, px - 20, py, { width: PRICE_COL + 20, align: "right" }); py += 11; }
       }
       if (fields.btbPrice && !ctx.isCountryScoped && r.btbPrice > 0) {
         doc.fillColor(COLORS.muted).font("Helvetica").fontSize(8).text(`${S.btbPrice}: ${formatMoney(r.btbPrice, ctx)}`, px - 20, py, { width: PRICE_COL + 20, align: "right" });

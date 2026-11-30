@@ -14,7 +14,7 @@
 
 import { getCampaignContext, contextHasDiscounts, priceProductLine } from "../services/campaignPricing.js";
 
-const OPTIONS = ["regular", "3weeks", "5weeks"];
+const OPTIONS = ["regular", "3weeks"];
 const CONTAINER_KEYS = ["data", "products", "items", "docs", "related", "relatedProducts", "product", "wishlist", "compare"];
 
 const looksLikeProduct = (o) =>

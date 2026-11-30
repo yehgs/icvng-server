@@ -45,6 +45,7 @@ import {
   invalidateCampaignCache,
   decorateProductsWithCampaignPricing,
   discountSpecFor,
+  campaignProductFilter,
 } from "../services/campaignPricing.js";
 import { localizeList, localizeOne, translateEntity } from "../utils/translationService.js";
 import { buildClientVisibilityFilter } from "./product.controller.js";
@@ -525,9 +526,9 @@ export const deleteCampaign = async (req, res) => {
     if (blockedByDraftRule(req, res, doc)) return;
 
     // A campaign that was ever published, or that touched any order, is business
-    // history — archive it, never destroy it.
+    // history — archive it, never destroy it. A campaign that was only created / saved as a draft can go.
     const usedByOrders = await OrderModel.exists({ "campaignSnapshot.campaignId": String(doc._id) });
-    if (doc.publishedAt || doc.publishState !== "DRAFT" || usedByOrders) {
+    if (doc.publishedAt || doc.publishState === "PUBLISHED" || usedByOrders) {
       return fail(res, 409, "This campaign has been published or used by orders and cannot be deleted. Archive it instead.");
     }
     await Promise.all([
@@ -536,7 +537,7 @@ export const deleteCampaign = async (req, res) => {
       CampaignModel.deleteOne({ _id: doc._id }),
     ]);
     afterMutation(doc.countryCode);
-    audit(req, "CAMPAIGN_DELETE", `Deleted draft campaign "${doc.name}" (${doc.countryCode})`, doc);
+    audit(req, "CAMPAIGN_DELETE", `Deleted unpublished campaign "${doc.name}" (${doc.countryCode})`, doc);
     return ok(res, { _id: doc._id }, { message: "Draft campaign deleted" });
   } catch (err) {
     return fail(res, 500, err.message);
@@ -552,13 +553,12 @@ async function validateRuleTargets(country, data) {
     const found = await ProductModel.find({
       _id: { $in: data.productIds },
       $or: [{ visibleInCountries: { $size: 0 } }, { visibleInCountries: { $exists: false } }, { visibleInCountries: country }],
-    }).select("btcPrice price price3weeksDelivery price5weeksDelivery").lean();
+    }).select("btcPrice price price3weeksDelivery").lean();
     if (found.length !== data.productIds.length) return "Some selected products do not exist or are not available in this country";
     // A fixed discount must stay below the price it is applied to (regular / 3-week / 5-week).
     const checks = [
       ["regular", data.applyToRegular !== false && data.discountType === "FIXED_AMOUNT" ? data.discountValue : undefined, (p) => p.btcPrice || p.price || 0],
-      ["3-week", data.deliveryDiscounts?.threeWeeks?.enabled && data.deliveryDiscounts.threeWeeks.discountType === "FIXED_AMOUNT" ? data.deliveryDiscounts.threeWeeks.discountValue : undefined, (p) => p.price3weeksDelivery || p.btcPrice || p.price || 0],
-      ["5-week", data.deliveryDiscounts?.fiveWeeks?.enabled && data.deliveryDiscounts.fiveWeeks.discountType === "FIXED_AMOUNT" ? data.deliveryDiscounts.fiveWeeks.discountValue : undefined, (p) => p.price5weeksDelivery || p.btcPrice || p.price || 0],
+      ["2-week", data.deliveryDiscounts?.threeWeeks?.enabled && data.deliveryDiscounts.threeWeeks.discountType === "FIXED_AMOUNT" ? data.deliveryDiscounts.threeWeeks.discountValue : undefined, (p) => p.price3weeksDelivery || p.btcPrice || p.price || 0],
     ];
     for (const [label, amount, priceOf] of checks) {
       if (amount !== undefined && found.some((p) => priceOf(p) <= amount)) return `A fixed ${label}-price discount cannot be equal to or greater than a selected product's price`;
@@ -933,7 +933,7 @@ async function buildPublicPayload(campaign, { language = "en", forceLive = false
 
   // Highest % any rule grants on any price option (drives the "up to N% off" banner).
   const pct = rulesRaw.flatMap((r) =>
-    ["regular", "3weeks", "5weeks"].map((o) => discountSpecFor(r, o)).filter((sp) => sp && sp.discountType === "PERCENTAGE").map((sp) => sp.discountValue),
+    ["regular", "3weeks"].map((o) => discountSpecFor(r, o)).filter((sp) => sp && sp.discountType === "PERCENTAGE").map((sp) => sp.discountValue),
   );
 
   return {
@@ -956,7 +956,7 @@ async function buildPublicPayload(campaign, { language = "en", forceLive = false
       theme: { ...campaign.theme, effect: effectiveEffect(campaign.theme) },
       maxPercentage: pct.length ? Math.max(...pct) : 0,
       discounts: locRules.map((r) => {
-        const sp = discountSpecFor(r, "regular") || discountSpecFor(r, "3weeks") || discountSpecFor(r, "5weeks") || r;
+        const sp = discountSpecFor(r, "regular") || discountSpecFor(r, "3weeks") || r;
         return { ruleId: String(r._id), label: r.label || "", discountType: sp.discountType, discountValue: sp.discountValue, scope: r.scope };
       }),
       blocks: blocks.map((b) => ({
@@ -1034,6 +1034,35 @@ export const getPublicCampaignBySlug = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/campaign/live — every campaign live in THIS storefront's country, lightly: what the shop-page filter, the
+ * homepage carousel and the dark theme need (name, slug, dates, theme colours). Never throws: [] on any problem.
+ */
+export const listLiveCampaigns = async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-cache");
+    const countryCode = req.countryCode || "NG";
+    const ctx = await getCampaignContext(countryCode);
+    const list = [...ctx.campaignList].sort((a, b) => (b.priority || 0) - (a.priority || 0) || new Date(a.endsAt) - new Date(b.endsAt));
+    const language = languageOf(req);
+    const out = await Promise.all(list.map(async (c) => {
+      const loc = await localizeOne("campaign", c, language);
+      const rules = ctx.rules.filter((r) => String(r.campaignId) === String(c._id));
+      const pct = rules.flatMap((r) => ["regular", "3weeks"].map((o) => discountSpecFor(r, o))).filter((sp) => sp && sp.discountType === "PERCENTAGE").map((sp) => sp.discountValue);
+      return {
+        id: String(c._id), name: loc.name, slug: c.slug, type: c.type, tagline: loc.tagline || "",
+        startsAt: new Date(c.startsAt).toISOString(), endsAt: new Date(c.endsAt).toISOString(), showCountdown: !!c.showCountdown,
+        maxPercentage: pct.length ? Math.max(...pct) : 0,
+        theme: { primaryColor: c.theme?.primaryColor, secondaryColor: c.theme?.secondaryColor, accentColor: c.theme?.accentColor, backgroundColor: c.theme?.backgroundColor, surfaceColor: c.theme?.surfaceColor, textColor: c.theme?.textColor, mutedTextColor: c.theme?.mutedTextColor, badgeBackground: c.theme?.badgeBackground, badgeText: c.theme?.badgeText },
+      };
+    }));
+    return ok(res, { serverTime: new Date().toISOString(), campaigns: out });
+  } catch (err) {
+    console.error("[campaign] listLiveCampaigns:", err.message);
+    return ok(res, { serverTime: new Date().toISOString(), campaigns: [] });
+  }
+};
+
 /** GET /api/campaign/public/:slug/products — the discounted product grid for a landing page. */
 export const getPublicCampaignProducts = async (req, res) => {
   try {
@@ -1048,17 +1077,10 @@ export const getPublicCampaignProducts = async (req, res) => {
     const limit = Math.min(48, Math.max(1, parseInt(req.query.limit) || 24));
     const rules = ctx.rules.filter((r) => String(r.campaignId) === String(campaign._id));
 
-    const or = [];
-    let all = false;
-    for (const r of rules) {
-      if (r.scope === "ALL") all = true;
-      if (r.scope === "PRODUCT" && r.productIds?.length) or.push({ _id: { $in: r.productIds } });
-      if (r.scope === "CATEGORY" && r.categoryIds?.length) or.push({ category: { $in: r.categoryIds } }, { subCategory: { $in: r.categoryIds } });
-      if (r.scope === "BRAND" && r.brandIds?.length) or.push({ brand: { $in: r.brandIds } });
-    }
-    if (!all && or.length === 0) return ok(res, [], { pagination: { page, limit, total: 0, pages: 1 } });
+    const cover = campaignProductFilter(rules);
+    if (cover === null) return ok(res, [], { pagination: { page, limit, total: 0, pages: 1 } });
 
-    const filter = { $and: [await buildClientVisibilityFilter(), ...(all ? [] : [{ $or: or }])] };
+    const filter = { $and: [await buildClientVisibilityFilter(), ...(Object.keys(cover).length ? [cover] : [])] };
     const [rows, total] = await Promise.all([
       ProductModel.find(filter).populate("brand", "name").populate("category", "name slug").sort({ updatedAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       ProductModel.countDocuments(filter),

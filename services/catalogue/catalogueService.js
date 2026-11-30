@@ -359,7 +359,6 @@ export async function loadCatalogueRows({ filters = {}, fields, ctx, sort }) {
       priceNgn: regularNgn || 0,
       price: convertAmount(regularNgn, ctx),
       delivery3: convertAmount(eff.price3weeksDelivery, ctx),
-      delivery5: convertAmount(eff.price5weeksDelivery, ctx),
       btbPrice: ctx.isCountryScoped ? 0 : convertAmount(p.btbPrice, ctx),
       discount: Number(p.discount) || 0,
       inStock: stock > 0,

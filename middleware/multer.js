@@ -4,6 +4,16 @@ const storage = multer.memoryStorage();
 
 export const uploadImage = multer({ storage: storage });
 
+// Product videos: mp4 / webm / mov up to 50 MB (kept in memory then streamed to Cloudinary).
+export const uploadVideo = multer({
+  storage: storage,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (["video/mp4", "video/webm", "video/quicktime"].includes(file.mimetype)) cb(null, true);
+    else cb(new Error("Invalid file type. Only mp4, webm or mov videos are allowed."), false);
+  },
+});
+
 export const uploadFile = multer({
   storage: storage,
   limits: {

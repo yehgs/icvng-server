@@ -404,6 +404,13 @@ const productSchema = new mongoose.Schema(
       type: Object,
       default: {},
     },
+    // Optional product-page video (YouTube/Vimeo embed by default, or an uploaded file). See utils/productVideo.js.
+    video: {
+      type: { type: String, enum: ["EMBED", "UPLOAD"] },
+      url: { type: String, default: "" },
+      poster: { type: String, default: "" },
+      _id: false,
+    },
     seoTitle: {
       type: String,
       default: "",

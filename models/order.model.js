@@ -437,8 +437,8 @@ orderSchema.pre("save", function (next) {
   if (this.isNew && !this.estimated_delivery && !this.shippingMethod) {
     const deliveryDays = {
       regular: 3,
-      "3weeks": 21,
-      "5weeks": 35,
+      "3weeks": 14, // the 2-week option
+      "5weeks": 14, // retired option (old rows)
     };
     const days = deliveryDays[this.product_details?.priceOption] || 3;
     this.estimated_delivery = new Date(Date.now() + days * 24 * 60 * 60 * 1000);

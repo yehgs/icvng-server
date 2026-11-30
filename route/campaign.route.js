@@ -18,13 +18,14 @@ import {
   createRule, updateRule, setRuleStatus, deleteRule,
   createBlock, updateBlock, deleteBlock, reorderBlocks,
   campaignSelector, previewCampaign, campaignPerformance,
-  getActiveCampaign, getPublicCampaignBySlug, getPublicCampaignProducts,
+  getActiveCampaign, listLiveCampaigns, getPublicCampaignBySlug, getPublicCampaignProducts,
 } from "../controllers/campaign.controller.js";
 
 const router = Router();
 
 // ── Public (storefront + mobile). Country comes from countryDetect. ──────────
 router.get("/active", getActiveCampaign);
+router.get("/live", listLiveCampaigns);
 router.get("/public/:slug", getPublicCampaignBySlug);
 router.get("/public/:slug/products", getPublicCampaignProducts);
 
@@ -55,7 +56,7 @@ router.post("/admin/:id/resume", ...publish, resumeCampaign);
 router.post("/admin/:id/end", ...publish, endCampaign);
 router.post("/admin/:id/archive", ...publish, archiveCampaign);
 router.post("/admin/:id/restore", ...publish, restoreCampaign);
-router.delete("/admin/:id", ...publish, deleteCampaign);
+router.delete("/admin/:id", ...manage, deleteCampaign); // drafts: editors too (blockedByDraftRule); published ones are refused
 
 // Discount rules (draft-only for Editors, live-capable for Accountant/publishers — enforced in controller)
 router.post("/admin/:id/rules", ...discounts, createRule);

@@ -230,7 +230,7 @@ export function validateRuleInput(body = {}, { partial = false } = {}) {
   if (body.deliveryDiscounts !== undefined) {
     const dd = body.deliveryDiscounts || {};
     data.deliveryDiscounts = {};
-    for (const [key, label] of [["threeWeeks", "3-week delivery price"], ["fiveWeeks", "5-week delivery price"]]) {
+    for (const [key, label] of [["threeWeeks", "2-week delivery price"]]) { // the 5-week option is retired; any fiveWeeks input is ignored
       const c = dd[key] || {};
       const cfg = { enabled: c.enabled === true, discountType: "PERCENTAGE", discountValue: 0, maxDiscountAmount: null };
       if (cfg.enabled) {

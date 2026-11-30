@@ -68,9 +68,8 @@ export const legacyPriceWithDiscount = (price, dis = 0) => {
 export const getBasePrice = (product, priceOption = "regular") => {
   switch (priceOption) {
     case "3weeks":
+    case "5weeks": // retired option: priced as the 2-week option
       return product.price3weeksDelivery || product.btcPrice || product.price;
-    case "5weeks":
-      return product.price5weeksDelivery || product.btcPrice || product.price;
     default:
       return product.btcPrice || product.price;
   }
@@ -88,9 +87,10 @@ export const hasRegularStock = (product) => {
  * discount that price. Regular and each delivery price are configured independently.
  */
 export function discountSpecFor(rule, priceOption = "regular") {
+  if (priceOption === "5weeks" || priceOption === "2weeks") priceOption = "3weeks";
   const regular = { discountType: rule.discountType, discountValue: rule.discountValue, maxDiscountAmount: rule.maxDiscountAmount ?? null };
   if (priceOption === "regular") return rule.applyToRegular === false ? null : regular;
-  const key = priceOption === "3weeks" ? "threeWeeks" : priceOption === "5weeks" ? "fiveWeeks" : null;
+  const key = priceOption === "3weeks" ? "threeWeeks" : null;
   if (!key) return null;
   const cfg = rule.deliveryDiscounts?.[key];
   if (cfg?.enabled === true) return { discountType: cfg.discountType, discountValue: cfg.discountValue, maxDiscountAmount: cfg.maxDiscountAmount ?? null };
@@ -314,6 +314,22 @@ function refilter(ctx, now) {
   return { countryCode: ctx.countryCode, campaigns: map, campaignList: live, rules, now };
 }
 
+/**
+ * Which products a live campaign's active rules cover, as a Mongo filter fragment.
+ * Returns null when the rules cover nothing, {} when they cover every product (scope ALL).
+ * Shared by the campaign landing grid and the shop page's campaign filter so they always agree.
+ */
+export function campaignProductFilter(rules = []) {
+  const or = [];
+  for (const r of rules) {
+    if (r.scope === "ALL") return {};
+    if (r.scope === "PRODUCT" && r.productIds?.length) or.push({ _id: { $in: r.productIds } });
+    if (r.scope === "CATEGORY" && r.categoryIds?.length) or.push({ category: { $in: r.categoryIds } }, { subCategory: { $in: r.categoryIds } });
+    if (r.scope === "BRAND" && r.brandIds?.length) or.push({ brand: { $in: r.brandIds } });
+  }
+  return or.length ? { $or: or } : null;
+}
+
 /** True when the country has at least one live campaign with an active rule (cheap fast-path guard). */
 export const contextHasDiscounts = (ctx) => ctx.rules.length > 0;
 
@@ -384,10 +400,10 @@ export function checkSubtotalMatches(clientSubtotal, priced) {
   return { ok, serverSubtotal: serverNgn, clientSubtotal: Number(clientSubtotal) };
 }
 
-const PRICE_OPTIONS = ["regular", "3weeks", "5weeks"];
+const PRICE_OPTIONS = ["regular", "3weeks"];
 
 /**
- * Attach `campaignPricing` ({ regular?, "3weeks"?, "5weeks"? }) to every product
+ * Attach `campaignPricing` ({ regular?, "3weeks"? }) to every product
  * that has an active CAMPAIGN discount for that price option. Products without
  * one are returned untouched (so the storefront renders exactly as before).
  * Input must be plain objects (.lean()). Returns a NEW array.

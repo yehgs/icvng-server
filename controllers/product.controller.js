@@ -8,6 +8,8 @@ import generateSKU from "../utils/generateSKU.js";
 import { logActivity } from "../utils/activityLogger.js";
 import { translateEntity, getBulkTranslations, applyTranslation } from "../utils/translationService.js";
 import { mergeDirectPricingIntoProducts } from "../utils/mergeDirectPricing.js";
+import { normalizeProductVideo } from "../utils/productVideo.js";
+import { getCampaignContext, campaignProductFilter } from "../services/campaignPricing.js";
 
 // ─── Client Visibility Rule ────────────────────────────────────────────────
 // Canonical, single source of truth — MUST stay in sync with:
@@ -57,35 +59,7 @@ import { mergeDirectPricingIntoProducts } from "../utils/mergeDirectPricing.js";
 //     confusing "why can't I buy this" page.
 // ──────────────────────────────────────────────────────────────────────────
 
-const FIVE_WEEK_DELIVERY_SLUGS = ["capsule-machine", "coffee-maker"];
-
 const isMachineType = (productType) => productType === "MACHINE";
-
-// Category IDs whose slug is in FIVE_WEEK_DELIVERY_SLUGS, cached briefly —
-// categories change rarely, and re-resolving this on every single product
-// list/detail request would be wasteful. Any create/update to a category
-// (or to FIVE_WEEK_DELIVERY_SLUGS itself) is reflected within the TTL.
-let _fiveWeekCategoryIdsCache = null;
-let _fiveWeekCategoryIdsCacheAt = 0;
-const FIVE_WEEK_CATEGORY_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
-
-const getFiveWeekCategoryIds = async () => {
-  const now = Date.now();
-  if (
-    _fiveWeekCategoryIdsCache &&
-    now - _fiveWeekCategoryIdsCacheAt < FIVE_WEEK_CATEGORY_CACHE_TTL_MS
-  ) {
-    return _fiveWeekCategoryIdsCache;
-  }
-  const cats = await CategoryModel.find({
-    slug: { $in: FIVE_WEEK_DELIVERY_SLUGS },
-  })
-    .select("_id")
-    .lean();
-  _fiveWeekCategoryIdsCache = cats.map((c) => c._id);
-  _fiveWeekCategoryIdsCacheAt = now;
-  return _fiveWeekCategoryIdsCache;
-};
 
 // The reusable $or clause expressing "this product has online stock",
 // mirroring the product model's own `effectiveOnlineStock` virtual priority
@@ -109,24 +83,14 @@ const HAS_ONLINE_STOCK_OR = [
 // five-week category IDs. Every element still only needs simple top-level
 // field comparisons — no $lookup/aggregation required, since we resolve
 // category membership to a plain $in list up front.
-const buildPurchasableOr = async () => {
-  const fiveWeekCategoryIds = await getFiveWeekCategoryIds();
-  return [
-    {
-      $or: [{ productType: "MACHINE" }, { category: { $in: fiveWeekCategoryIds } }],
-      price5weeksDelivery: { $gt: 0 },
-    },
-    {
-      productType: { $ne: "MACHINE" },
-      category: { $nin: fiveWeekCategoryIds },
-      price3weeksDelivery: { $gt: 0 },
-    },
-    {
-      btcPrice: { $gt: 0 },
-      $or: HAS_ONLINE_STOCK_OR,
-    },
-  ];
-};
+const buildPurchasableOr = async () => [
+  // One delivery price for every product, machines included: the 2-week price.
+  { price3weeksDelivery: { $gt: 0 } },
+  {
+    btcPrice: { $gt: 0 },
+    $or: HAS_ONLINE_STOCK_OR,
+  },
+];
 
 // STRICT — for every listing endpoint (home, shop, search, carousel,
 // category pages, related products, featured, etc.). A discontinued
@@ -161,15 +125,9 @@ const hasOnlineStock = (data) => {
   return Number(data.stock) > 0;
 };
 
-const isFiveWeekType = (data, categorySlug) =>
-  isMachineType(data.productType) ||
-  (!!categorySlug && FIVE_WEEK_DELIVERY_SLUGS.includes(categorySlug));
-
 const isProductPurchasable = (data, categorySlug = null) => {
   const hasRegularPrice = Number(data.btcPrice) > 0;
-  const hasDeliveryPrice = isFiveWeekType(data, categorySlug)
-    ? Number(data.price5weeksDelivery) > 0
-    : Number(data.price3weeksDelivery) > 0;
+  const hasDeliveryPrice = Number(data.price3weeksDelivery) > 0;
 
   return hasDeliveryPrice || (hasRegularPrice && hasOnlineStock(data));
 };
@@ -286,6 +244,7 @@ export const createProductController = async (request, response) => {
       shortDescription,
       additionalInfo,
       more_details,
+      video,
       seoTitle,
       seoDescription,
       publish,
@@ -318,6 +277,11 @@ export const createProductController = async (request, response) => {
         error: true,
         success: false,
       });
+    }
+
+    const videoCheck = normalizeProductVideo(video);
+    if (videoCheck.error) {
+      return response.status(400).json({ message: videoCheck.error, error: true, success: false });
     }
 
     // Generate slug if not provided
@@ -445,6 +409,7 @@ export const createProductController = async (request, response) => {
       shortDescription,
       additionalInfo: additionalInfo || "",
       more_details: more_details || {},
+      ...(videoCheck.video ? { video: videoCheck.video } : {}),
       createdBy: userId,
       updatedBy: userId,
       seoTitle: seoTitle || name,
@@ -802,8 +767,6 @@ export const getProductControllerAdmin = async (request, response) => {
       andConditions.push({ btcPrice: { $gt: 0 } });
     } else if (priceFilter === "has3week") {
       andConditions.push({ price3weeksDelivery: { $gt: 0 } });
-    } else if (priceFilter === "has5week") {
-      andConditions.push({ price5weeksDelivery: { $gt: 0 } });
     } else if (priceFilter === "noPrice") {
       andConditions.push(
         { $or: [{ btcPrice: { $lte: 0 } }, { btcPrice: null }] },
@@ -811,12 +774,6 @@ export const getProductControllerAdmin = async (request, response) => {
           $or: [
             { price3weeksDelivery: { $lte: 0 } },
             { price3weeksDelivery: null },
-          ],
-        },
-        {
-          $or: [
-            { price5weeksDelivery: { $lte: 0 } },
-            { price5weeksDelivery: null },
           ],
         },
       );
@@ -1150,6 +1107,15 @@ export const updateProductDetails = async (request, response) => {
 
     const userId = request.user._id;
     let updateData = { ...request.body, updatedBy: userId };
+
+    // Product video: validated + normalised (YouTube/Vimeo embed or https file). Empty clears it.
+    if (request.body.video !== undefined) {
+      const vc = normalizeProductVideo(request.body.video);
+      if (vc.error) {
+        return response.status(400).json({ message: vc.error, error: true, success: false });
+      }
+      updateData.video = vc.video === null ? { url: "" } : vc.video;
+    }
 
     // MANAGER holds full products.edit in config/roles.js (both HQ and
     // country-scoped), so they should be able to genuinely edit general
@@ -2172,6 +2138,8 @@ export const searchProduct = async (request, response) => {
       maxPrice,
       sort,
       compatibleSystem,
+      delivery, // "fast" (1-3 days, in stock) | "twoweeks" (2-week special order)
+      campaign, // slug of a live seasonal campaign: only products it covers
     } = request.body;
 
     if (!page) {
@@ -2318,6 +2286,25 @@ export const searchProduct = async (request, response) => {
       });
     }
 
+    // Seasonal campaign filter (slug of a campaign live in this country). Unknown/ended slug → no products.
+    if (campaign) {
+      const ctx = await getCampaignContext(request.countryCode || "NG");
+      const camp = ctx.campaignList.find((c) => c.slug === String(campaign).toLowerCase());
+      const cover = camp ? campaignProductFilter(ctx.rules.filter((r) => String(r.campaignId) === String(camp._id))) : null;
+      if (cover === null) {
+        query.push({ $match: { _id: { $in: [] } } });
+      } else if (Object.keys(cover).length) {
+        query.push({ $match: cover });
+      }
+    }
+
+    // Delivery filter. "fast" = sold from stock (1-3 business days); "twoweeks" = everything else that is
+    // purchasable, i.e. the 2-week special order. The same split drives the default ordering below.
+    const FAST_MATCH = { btcPrice: { $gt: 0 }, $or: HAS_ONLINE_STOCK_OR };
+    const deliveryMode = delivery === "fast" || delivery === "twoweeks" ? delivery : null;
+    if (deliveryMode === "fast") query.push({ $match: FAST_MATCH });
+    if (deliveryMode === "twoweeks") query.push({ $match: { $nor: [FAST_MATCH] } });
+
     // Price range filter
     if (minPrice || maxPrice) {
       const priceMatch = {};
@@ -2336,7 +2323,6 @@ export const searchProduct = async (request, response) => {
             { price: priceMatch },
             { btcPrice: priceMatch },
             { price3weeksDelivery: priceMatch },
-            { price5weeksDelivery: priceMatch },
           ],
         },
       });
@@ -2414,34 +2400,47 @@ export const searchProduct = async (request, response) => {
       },
     );
 
-    // Sorting
-    let sortQuery = { createdAt: -1 }; // Default: newest first
-
+    // Sorting. With no explicit sort the shop lists 1-3 day (in-stock) products before 2-week ones, newest first
+    // inside each group — which also puts them first within every category. An explicit sort wins.
+    let sortQuery = { createdAt: -1 };
+    let explicitSort = false;
     if (sort) {
-      if (sort === "price_asc") {
-        sortQuery = { price: 1 };
-      } else if (sort === "price_desc") {
-        sortQuery = { price: -1 };
-      } else if (sort === "name_asc") {
-        sortQuery = { name: 1 };
-      } else if (sort === "name_desc") {
-        sortQuery = { name: -1 };
-      }
+      if (sort === "price_asc") { sortQuery = { price: 1 }; explicitSort = true; }
+      else if (sort === "price_desc") { sortQuery = { price: -1 }; explicitSort = true; }
+      else if (sort === "name_asc") { sortQuery = { name: 1 }; explicitSort = true; }
+      else if (sort === "name_desc") { sortQuery = { name: -1 }; explicitSort = true; }
     }
 
-    query.push({ $sort: sortQuery });
+    const lim = parseInt(limit);
+    const skip = (page - 1) * lim;
+    let product;
+    let totalCount;
 
-    // Count total documents
-    const countQuery = [...query];
-    countQuery.push({ $count: "total" });
-    const countResult = await ProductModel.aggregate(countQuery);
-    const totalCount = countResult[0]?.total || 0;
-
-    // Pagination
-    const skip = (page - 1) * limit;
-    query.push({ $skip: skip }, { $limit: parseInt(limit) });
-
-    const product = await ProductModel.aggregate(query);
+    if (explicitSort || deliveryMode) {
+      const base = [...query, { $sort: sortQuery }];
+      const countResult = await ProductModel.aggregate([...query, { $count: "total" }]);
+      totalCount = countResult[0]?.total || 0;
+      product = await ProductModel.aggregate([...base, { $skip: skip }, { $limit: lim }]);
+    } else {
+      // Two segments (fast, then two-week) so ordering is stable across pages without a computed sort key.
+      const fastPipe = [...query, { $match: FAST_MATCH }];
+      const slowPipe = [...query, { $match: { $nor: [FAST_MATCH] } }];
+      const [fc, sc] = await Promise.all([
+        ProductModel.aggregate([...fastPipe, { $count: "total" }]),
+        ProductModel.aggregate([...slowPipe, { $count: "total" }]),
+      ]);
+      const fastTotal = fc[0]?.total || 0;
+      totalCount = fastTotal + (sc[0]?.total || 0);
+      product = [];
+      if (skip < fastTotal) {
+        product = await ProductModel.aggregate([...fastPipe, { $sort: sortQuery }, { $skip: skip }, { $limit: lim }]);
+      }
+      if (product.length < lim) {
+        const slowSkip = Math.max(0, skip - fastTotal);
+        const rest = await ProductModel.aggregate([...slowPipe, { $sort: sortQuery }, { $skip: slowSkip }, { $limit: lim - product.length }]);
+        product = product.concat(rest);
+      }
+    }
 
     return response.json({
       message: "Products data",

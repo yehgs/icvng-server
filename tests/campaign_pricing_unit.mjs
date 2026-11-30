@@ -55,19 +55,19 @@ t("3-week price not discounted by default, discounted when the rule opts in", ()
 });
 t("enabled partner stock with quantity counts as in stock", () => { const c = campaign(); assert.equal(price(product({ warehouseStock: { onlineStock: 0 }, partnerStock: { enabled: true, quantity: 4 } }), c, rule(c)).source, "CAMPAIGN"); });
 
-console.log("separate discounts per price (regular / 3-week / 5-week)");
-t("regular and 3-week discounts are independent (20% regular, 10% 3-week, fixed 5,000 5-week)", () => {
+console.log("separate discounts per price (regular / 2-week; the 5-week option is retired)");
+t("regular and 2-week discounts are independent (20% regular, 10% 2-week); a legacy 5weeks line prices as the 2-week option", () => {
   const c = campaign(); const p = product({ price3weeksDelivery: 45000, price5weeksDelivery: 60000 });
   const r = rule(c, { discountValue: 20, deliveryDiscounts: { threeWeeks: { enabled: true, discountType: "PERCENTAGE", discountValue: 10 }, fiveWeeks: { enabled: true, discountType: "FIXED_AMOUNT", discountValue: 5000 } } });
   const reg = price(p, c, r); assert.equal(reg.finalPrice, 40000);
   const w3 = price(p, c, r, { priceOption: "3weeks" }); assert.equal(w3.finalPrice, 40500); assert.equal(w3.rule.discountValue, 10); assert.equal(w3.discountLabel, "10% OFF");
-  const w5 = price(p, c, r, { priceOption: "5weeks" }); assert.equal(w5.finalPrice, 55000); assert.equal(w5.rule.discountType, "FIXED_AMOUNT");
+  const w5 = price(p, c, r, { priceOption: "5weeks" }); assert.equal(w5.finalPrice, 40500); assert.equal(w5.rule.discountType, "PERCENTAGE"); // legacy → 2-week price & discount
 });
 t("a delivery price with no explicit discount is left alone", () => {
   const c = campaign(); const p = product({ price3weeksDelivery: 45000, price5weeksDelivery: 60000 });
   const r = rule(c, { deliveryDiscounts: { threeWeeks: { enabled: true, discountType: "PERCENTAGE", discountValue: 10 }, fiveWeeks: { enabled: false } } });
   assert.equal(price(p, c, r, { priceOption: "3weeks" }).source, "CAMPAIGN");
-  assert.equal(price(p, c, r, { priceOption: "5weeks" }).source, "NONE");
+  assert.equal(price(p, c, r, { priceOption: "5weeks" }).source, "CAMPAIGN"); // retired option follows the 2-week price
 });
 t("rule can target ONLY delivery prices (applyToRegular:false)", () => {
   const c = campaign(); const p = product({ price3weeksDelivery: 45000 });
@@ -82,9 +82,9 @@ t("per-price cap applies to that price only", () => {
   assert.equal(price(p, c, r, { priceOption: "3weeks" }).discountAmount, 20000);
 });
 t("legacy includeSpecialOrder still reuses the regular discount; explicit settings override it", () => {
-  const c = campaign(); const p = product({ price5weeksDelivery: 60000 });
-  assert.equal(price(p, c, rule(c, { includeSpecialOrder: true }), { priceOption: "5weeks" }).finalPrice, 48000);
-  assert.equal(price(p, c, rule(c, { includeSpecialOrder: false, deliveryDiscounts: { fiveWeeks: { enabled: false } } }), { priceOption: "5weeks" }).source, "NONE");
+  const c = campaign(); const p = product({ price3weeksDelivery: 60000 });
+  assert.equal(price(p, c, rule(c, { includeSpecialOrder: true }), { priceOption: "3weeks" }).finalPrice, 48000);
+  assert.equal(price(p, c, rule(c, { includeSpecialOrder: false, deliveryDiscounts: { threeWeeks: { enabled: false } } }), { priceOption: "3weeks" }).source, "NONE");
 });
 
 console.log("selection policy (no stacking)");

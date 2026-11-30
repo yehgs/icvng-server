@@ -73,8 +73,7 @@ export function getEffectiveOnlineStock(product) {
  * §3 — the canonical purchasability formula.
  *
  *   (a) hasMatchingDeliveryPrice
- *         five-week type → price5weeksDelivery > 0
- *         otherwise      → price3weeksDelivery > 0
+ *         price3weeksDelivery > 0 (the one 2-week price, machines included)
  *   (b) hasRegularPriceWithStock
  *         btcPrice > 0 AND effective online stock > 0
  *
@@ -84,12 +83,9 @@ export function getEffectiveOnlineStock(product) {
  *            viaDelivery: boolean, availableStock: number}}
  */
 export function evaluatePurchasability(product, categorySlugs = []) {
-  const fiveWeek = isFiveWeekType(product?.productType, categorySlugs);
-
-  const deliveryPrice = fiveWeek
-    ? product?.price5weeksDelivery
-    : product?.price3weeksDelivery;
-  const viaDelivery = Number(deliveryPrice) > 0;
+  // One delivery price for every product, machines included: the 2-week price. (The 5-week option is retired.)
+  const fiveWeek = false;
+  const viaDelivery = Number(product?.price3weeksDelivery) > 0;
 
   const availableStock = getEffectiveOnlineStock(product);
   const viaStock = Number(product?.btcPrice) > 0 && availableStock > 0;
@@ -237,9 +233,8 @@ export function getManualOrderUnitPrice(product, priceOption = "regular", mode =
   switch (priceOption) {
     case "3weeks":
     case "2weeks":
+    case "5weeks": // retired option → the 2-week price
       return product?.price3weeksDelivery || 0;
-    case "5weeks":
-      return product?.price5weeksDelivery || 0;
     case "regular":
     default:
       return product?.btcPrice || product?.price || 0;

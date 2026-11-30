@@ -42,9 +42,8 @@ import {
 const getProductPrice = (product, priceOption = "regular") => {
   switch (priceOption) {
     case "3weeks":
+    case "5weeks": // retired option: old carts/orders price as the 2-week option
       return product.price3weeksDelivery || product.btcPrice || product.price;
-    case "5weeks":
-      return product.price5weeksDelivery || product.btcPrice || product.price;
     default:
       return product.btcPrice || product.price;
   }

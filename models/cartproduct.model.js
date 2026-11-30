@@ -83,7 +83,7 @@ cartProductSchema.virtual("deliveryTimeDescription").get(function () {
   const descriptions = {
     regular: "Standard delivery (1-3 days)",
     "3weeks": "Express delivery (3 weeks)",
-    "5weeks": "Economy delivery (5 weeks)",
+    "5weeks": "2-week delivery",
   };
   return descriptions[this.priceOption] || "Standard delivery";
 });
@@ -149,12 +149,9 @@ cartProductSchema.statics.getCartSummary = async function (userId) {
       let currentPrice;
       switch (item.priceOption) {
         case "3weeks":
+        case "5weeks": // retired option: old cart rows price as the 2-week option
           currentPrice =
             item.productId.price3weeksDelivery || item.productId.price;
-          break;
-        case "5weeks":
-          currentPrice =
-            item.productId.price5weeksDelivery || item.productId.price;
           break;
         case "regular":
         default:

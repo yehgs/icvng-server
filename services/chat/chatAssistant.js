@@ -76,7 +76,7 @@ export async function groundProducts(text, ctx) {
       { $or: [{ visibleInCountries: { $size: 0 } }, { visibleInCountries: { $exists: false } }, { visibleInCountries: ctx.countryCode }] },
       { $or: [{ name: { $in: rx } }, { sku: { $in: rx } }] },
     ],
-  }).select("name sku price btcPrice price3weeksDelivery price5weeksDelivery warehouseStock partnerStock stock shortDescription").limit(5).lean();
+  }).select("name sku price btcPrice price3weeksDelivery warehouseStock partnerStock stock shortDescription").limit(5).lean();
   if (!products.length) return [];
   const dps = await DirectPricingModel.find({ product: { $in: products.map((p) => p._id) }, isActive: true }).lean();
   const dpBy = new Map(dps.map((d) => [String(d.product), d]));
@@ -96,7 +96,6 @@ export async function groundProducts(text, ctx) {
       currency: cur,
       inStock: getEffectiveOnlineStock(p) > 0,
       delivery3Weeks: conv(eff.price3weeksDelivery),
-      delivery5Weeks: conv(eff.price5weeksDelivery),
       about: (p.shortDescription || "").slice(0, 140),
     };
   });
