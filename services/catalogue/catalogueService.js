@@ -39,6 +39,9 @@ import { resolveCatalogueLanguage } from "./catalogueStrings.js";
 export const BASE_CURRENCY = "NGN"; // all stored prices are NGN
 export const MAX_PRODUCTS = 2000;
 export const MAX_PRODUCTS_WITH_IMAGES = 600;
+// On-screen previews never load the whole set: they show a sample so a 1,400-product catalogue previews instantly
+// and never trips the caps below (those only guard the final print / PDF).
+export const PREVIEW_PRODUCTS = 24;
 
 /**
  * Togglable columns. `default: true` for all — "by default all product info
@@ -86,10 +89,11 @@ export function resolveFields(requested, isCountryScoped) {
 // ── 1. Context ───────────────────────────────────────────────────────────────
 
 export class CatalogueError extends Error {
-  constructor(message, status = 400, code = "CATALOGUE_ERROR") {
+  constructor(message, status = 400, code = "CATALOGUE_ERROR", details = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details; // e.g. { total, max, withImages } so the UI can offer a way out
   }
 }
 
@@ -299,29 +303,38 @@ export function pdfImageUrl(url) {
   return url;
 }
 
-export async function loadCatalogueRows({ filters = {}, fields, ctx, sort }) {
+export async function loadCatalogueRows({ filters = {}, fields, ctx, sort, preview = false }) {
   const query = buildProductQuery(filters, ctx.countryCode);
   const wantImages = !!fields.image;
 
   const total = await ProductModel.countDocuments(query);
   const cap = wantImages ? MAX_PRODUCTS_WITH_IMAGES : MAX_PRODUCTS;
-  // Post-filters (price/stock) can only shrink the set; we cap the raw set.
-  if (total > cap) {
+  // Post-filters (price/stock) can only shrink the set; we cap the raw set. A preview is exempt: it only loads a sample.
+  if (!preview && total > cap) {
     throw new CatalogueError(
       wantImages
         ? `${total} products match — too many to print with images (max ${MAX_PRODUCTS_WITH_IMAGES}). Narrow the filters or switch images off.`
         : `${total} products match — too many to print (max ${MAX_PRODUCTS}). Narrow the filters.`,
       413,
       "TOO_MANY_PRODUCTS",
+      { total, max: cap, withImages: wantImages },
     );
   }
 
-  let products = await ProductModel.find(query)
+  let productsQuery = ProductModel.find(query)
     .populate("category", "name")
     .populate("subCategory", "name")
     .populate("brand", "name")
-    .populate("tags", "name")
-    .lean();
+    .populate("tags", "name");
+  // Newest first so the sample is stable; a preview loads only PREVIEW_PRODUCTS documents.
+  // Price/stock filters are applied after loading, so an accurate count needs the (image-free) set; cap it at 5,000.
+  const hasPostFilters =
+    (filters.priceMin !== undefined && filters.priceMin !== "") ||
+    (filters.priceMax !== undefined && filters.priceMax !== "") ||
+    (filters.availability && filters.availability !== "all") ||
+    filters.hasPrice === true || filters.hasPrice === "true";
+  if (preview) productsQuery = productsQuery.sort({ createdAt: -1 }).limit(hasPostFilters ? 5000 : PREVIEW_PRODUCTS);
+  let products = await productsQuery.lean();
 
   // DirectPricing overrides (read-only here; no write-back side effect).
   const dps = await DirectPricingModel.find({
@@ -399,7 +412,9 @@ export async function loadCatalogueRows({ filters = {}, fields, ctx, sort }) {
   }[sort?.by] || ((a, b) => (a.category || "~").localeCompare(b.category || "~") || a.name.localeCompare(b.name));
   out.sort((a, b) => dir * cmp(a, b));
 
-  return { rows: out, matched: total };
+  // `count` = how many products the filters match (exact unless a >5,000-product preview with price/stock filters).
+  const count = preview && !hasPostFilters ? total : out.length;
+  return { rows: out, matched: total, count, previewed: preview && count > out.length };
 }
 
 /** Filter-dropdown data for the admin page. */

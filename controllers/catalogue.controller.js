@@ -38,6 +38,7 @@ const fail = (res, err) => {
   return res.status(status).json({
     message: err.message || "Catalogue error",
     code: err.code || "CATALOGUE_ERROR",
+    details: err.details || undefined,
     error: true,
     success: false,
   });
@@ -90,23 +91,23 @@ export async function getCatalogueOptions(req, res) {
   }
 }
 
-async function build(req) {
+async function build(req, { preview = false } = {}) {
   const { filters = {}, fields: reqFields, country, language, sort, groupBy } = req.body || {};
   const ctx = await resolveCatalogueContext({ countryScope: req.countryScope, country, language });
   const fields = resolveFields(reqFields, ctx.isCountryScoped);
-  const { rows, matched } = await loadCatalogueRows({ filters, fields, ctx, sort });
+  const { rows, matched, count, previewed } = await loadCatalogueRows({ filters, fields, ctx, sort, preview });
   const group = ["category", "brand", "none"].includes(groupBy) ? groupBy : "category";
-  return { ctx, fields, rows, matched, group };
+  return { ctx, fields, rows, matched, count, previewed, group };
 }
 
 export async function previewCatalogue(req, res) {
   try {
-    const { ctx, rows } = await build(req);
+    const { ctx, rows, count } = await build(req, { preview: true });
     return res.json({
       success: true,
       error: false,
       data: {
-        total: rows.length,
+        total: count,
         sample: rows.slice(0, 8).map((r) => ({
           id: r.id,
           name: r.name,
@@ -159,7 +160,8 @@ export async function brochurePdf(req, res) {
     const body = req.body || {};
     const ctx = await resolveCatalogueContext({ countryScope: req.countryScope, country: body.country, language: body.language });
     const fields = resolveBrochureFields(body.fields);
-    const { rows } = await loadCatalogueRows({ filters: body.filters || {}, fields, ctx, sort: body.sort });
+    const inline = req.query.inline === "1"; // on-screen preview: a sample, never the whole set
+    const { rows, count, previewed } = await loadCatalogueRows({ filters: body.filters || {}, fields, ctx, preview: inline, sort: body.sort });
     const contact = await resolveBrochureContact({
       ctx,
       contactUserId: body.contactUserId,
@@ -182,7 +184,6 @@ export async function brochurePdf(req, res) {
     };
     const pdf = await renderBrochurePdf({ rows, fields, ctx, options, contact });
     const stamp = new Date().toISOString().slice(0, 10);
-    const inline = req.query.inline === "1";
 
     if (!inline) {
       logActivity({
@@ -198,6 +199,11 @@ export async function brochurePdf(req, res) {
     res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="brochure-${ctx.countryCode}-${ctx.language}-${stamp}.pdf"`);
     res.setHeader("Content-Length", pdf.length);
     res.setHeader("X-Catalogue-Count", String(rows.length));
+    if (inline) {
+      res.setHeader("X-Catalogue-Total", String(count));
+      res.setHeader("X-Catalogue-Previewed", previewed ? "1" : "0");
+      res.setHeader("Access-Control-Expose-Headers", "X-Catalogue-Count, X-Catalogue-Total, X-Catalogue-Previewed");
+    }
     return res.end(pdf);
   } catch (err) {
     return fail(res, err);
