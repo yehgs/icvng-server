@@ -10,6 +10,7 @@ import { translateEntity, getBulkTranslations, applyTranslation } from "../utils
 import { mergeDirectPricingIntoProducts } from "../utils/mergeDirectPricing.js";
 import { normalizeProductVideo } from "../utils/productVideo.js";
 import { getCampaignContext, campaignProductFilter } from "../services/campaignPricing.js";
+import { sortAlpha } from "../utils/alphaSort.js";
 
 // ─── Client Visibility Rule ────────────────────────────────────────────────
 // Canonical, single source of truth — MUST stay in sync with:
@@ -670,6 +671,16 @@ export const getCategoryStructureController = async (request, response) => {
         };
       });
     }
+
+    // Alphabetical by the DISPLAYED (translated) name at every level.
+    localizedCategories = sortAlpha(localizedCategories, language).map((cat) => ({
+      ...cat,
+      brands: sortAlpha(cat.brands, language),
+      subcategories: sortAlpha(cat.subcategories, language).map((sub) => ({
+        ...sub,
+        brands: sortAlpha(sub.brands, language),
+      })),
+    }));
 
     return response.json({
       message: "Category structure fetched successfully",

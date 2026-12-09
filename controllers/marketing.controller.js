@@ -5,7 +5,9 @@
 // client: IT/Director pick a country explicitly; Manager/Sales/Editor are confined to
 // their own (country-scoped → assignedCountry, otherwise Nigeria/HQ).
 import mongoose from "mongoose";
-import MarketingEmailModel from "../models/marketing-email.model.js";
+import MarketingEmailModel, { REMARKETING_SEGMENTS, OCCASIONS } from "../models/marketing-email.model.js";
+import MarketingListModel from "../models/marketing-list.model.js";
+import CampaignModel from "../models/campaign.model.js";
 import RecipientModel from "../models/marketing-recipient.model.js";
 import SuppressionModel from "../models/marketing-suppression.model.js";
 import SubscriberModel from "../models/subscriber.model.js";
@@ -86,13 +88,24 @@ export function validateMarketingInput(body = {}, { partial = false } = {}) {
     }
     if (data.template.ctaLabel && data.template.ctaUrl === "") errors.push("A button label needs a link");
   }
+  if (body.occasion !== undefined) {
+    if (!OCCASIONS.includes(body.occasion)) errors.push("Unknown occasion");
+    else data.occasion = body.occasion;
+  }
   if (body.audience && typeof body.audience === "object") {
     const a = body.audience;
     data.audience = {};
     if (a.sources !== undefined) {
-      const src = (Array.isArray(a.sources) ? a.sources : []).filter((x) => ["USERS", "CUSTOMERS", "SUBSCRIBERS"].includes(x));
+      const src = [...new Set((Array.isArray(a.sources) ? a.sources : []).filter((x) => ["USERS", "CUSTOMERS", "SUBSCRIBERS", "LISTS", "REMARKETING"].includes(x)))];
       if (!src.length) errors.push("Pick at least one audience source");
       data.audience.sources = src;
+    }
+    if (a.listIds !== undefined) data.audience.listIds = Array.isArray(a.listIds) ? [...new Set(a.listIds.map(String).filter(isId))].slice(0, 20) : [];
+    if (a.remarketing !== undefined) {
+      const r = a.remarketing && typeof a.remarketing === "object" ? a.remarketing : {};
+      if (r.campaignId && !isId(r.campaignId)) errors.push("Unknown campaign for re-marketing");
+      if (r.segment !== undefined && !REMARKETING_SEGMENTS.includes(r.segment)) errors.push("Unknown re-marketing segment");
+      data.audience.remarketing = { campaignId: r.campaignId && isId(r.campaignId) ? String(r.campaignId) : null, segment: REMARKETING_SEGMENTS.includes(r.segment) ? r.segment : "ALL" };
     }
     if (a.customerTypes !== undefined) data.audience.customerTypes = (Array.isArray(a.customerTypes) ? a.customerTypes : []).filter((x) => ["BTC", "BTB"].includes(x));
     if (a.verifiedOnly !== undefined) data.audience.verifiedOnly = !!a.verifiedOnly;
@@ -107,14 +120,45 @@ const flatten = (prefix, obj, out = {}) => {
   return out;
 };
 
+/**
+ * The lists / earlier campaign an audience points at must belong to THE CAMPAIGN'S country.
+ * (Country comes from the campaign record, so a scoped admin cannot reach another market's data by id.)
+ * `effective` = the audience as it will be stored (sources + ids). Returns an error string or "".
+ */
+async function checkAudienceRefs(countryCode, effective = {}, selfId = null) {
+  const sources = effective.sources || [];
+  const listIds = effective.listIds || [];
+  if (listIds.length) {
+    const found = await MarketingListModel.countDocuments({ _id: { $in: listIds }, countryCode, status: "ACTIVE" });
+    if (found !== listIds.length) return "One or more selected lists do not exist, are archived, or belong to another country";
+  }
+  if (sources.includes("LISTS") && !listIds.length) return "Pick at least one imported list, or untick \"Imported lists\"";
+  const rm = effective.remarketing || {};
+  if (rm.campaignId) {
+    if (selfId && String(rm.campaignId) === String(selfId)) return "A campaign cannot re-market to itself";
+    const prev = await MarketingEmailModel.findOne({ _id: rm.campaignId, countryCode }).select("status").lean();
+    if (!prev) return "The campaign to re-market was not found in this country";
+    if (prev.status === "DRAFT") return "Only a campaign that has been sent can be re-marketed";
+  }
+  if (sources.includes("REMARKETING") && !rm.campaignId) return "Pick the earlier campaign to re-market, or untick \"Re-marketing\"";
+  return "";
+}
+
+/** True when a published CHRISTMAS seasonal campaign is live right now in that country. */
+async function christmasLive(countryCode, now = new Date()) {
+  return !!(await CampaignModel.exists({ countryCode, type: "CHRISTMAS", publishState: "PUBLISHED", startsAt: { $lte: now }, endsAt: { $gte: now } }));
+}
+
 // ── reference data ───────────────────────────────────────────────────────────
 export const getMarketingMeta = async (req, res) => {
   try {
     const scope = scopeOr403(req, res);
     if (!scope) return;
     const countries = Object.keys(COUNTRY_CONFIG).filter((c) => scope.isGlobal || c === scope.countryCode).map(label);
+    const christmas = {};
+    for (const c of countries) christmas[c.code] = await christmasLive(c.code).catch(() => false);
     return ok(res, {
-      countries, isGlobal: scope.isGlobal, countryCode: scope.countryCode,
+      countries, isGlobal: scope.isGlobal, countryCode: scope.countryCode, christmasLive: christmas,
       permissions: { manage: userHasPermission(req.user, "marketing.manage"), send: userHasPermission(req.user, "marketing.send") },
       limits: { maxRecipients: MAX_RECIPIENTS(), batchSize: BATCH_SIZE() },
       unsubscribeConfigured: Boolean(process.env.SERVER_BASE_URL || process.env.API_PUBLIC_URL),
@@ -145,7 +189,13 @@ export const getMarketing = async (req, res) => {
     const loaded = await loadEmail(req, res, req.params.id);
     if (!loaded) return;
     // A SENDING campaign that nobody is driving (browser closed) is nudged forward by whoever looks at it.
-    return ok(res, loaded.doc.toObject());
+    const obj = loaded.doc.toObject();
+    const [lists, remarketedBy, remarketOf] = await Promise.all([
+      (obj.audience?.listIds || []).length ? MarketingListModel.find({ _id: { $in: obj.audience.listIds } }).select("name status stats countryCode").lean() : [],
+      MarketingEmailModel.find({ "audience.remarketing.campaignId": obj._id, countryCode: obj.countryCode }).select("name status stats createdAt audience.remarketing.segment").sort({ createdAt: -1 }).limit(20).lean(),
+      obj.audience?.remarketing?.campaignId ? MarketingEmailModel.findOne({ _id: obj.audience.remarketing.campaignId, countryCode: obj.countryCode }).select("name status stats sendCompletedAt").lean() : null,
+    ]);
+    return ok(res, obj, { related: { lists, remarketedBy, remarketOf } });
   } catch (err) { return fail(res, 500, err.message); }
 };
 
@@ -157,7 +207,11 @@ export const audienceCount = async (req, res) => {
     if (error) return fail(res, error.status, error.message);
     const sources = String(req.query.sources || "").split(",").filter(Boolean);
     const customerTypes = String(req.query.customerTypes || "").split(",").filter(Boolean);
-    const a = await buildAudience(countryCode, { sources, customerTypes, verifiedOnly: req.query.verifiedOnly !== "false" });
+    const listIds = String(req.query.listIds || "").split(",").filter(isId);
+    const remarketing = { campaignId: isId(req.query.remarketCampaignId) ? req.query.remarketCampaignId : null, segment: REMARKETING_SEGMENTS.includes(req.query.remarketSegment) ? req.query.remarketSegment : "ALL" };
+    const refErr = await checkAudienceRefs(countryCode, { sources, listIds, remarketing });
+    if (refErr) return fail(res, 400, refErr);
+    const a = await buildAudience(countryCode, { sources, customerTypes, listIds, remarketing, verifiedOnly: req.query.verifiedOnly !== "false" });
     return ok(res, { countryCode, total: a.recipients.length, suppressed: a.suppressed, invalid: a.invalid, bySource: a.bySource });
   } catch (err) { return fail(res, 500, err.message); }
 };
@@ -172,6 +226,12 @@ export const createMarketing = async (req, res) => {
     const { data, errors } = validateMarketingInput(req.body);
     if (errors.length) return fail(res, 400, errors[0], { errors });
     const country = getCountryByCode(countryCode);
+    if (data.audience) {
+      const refErr = await checkAudienceRefs(countryCode, data.audience);
+      if (refErr) return fail(res, 400, refErr);
+    }
+    // No explicit occasion → Christmas look automatically while a Christmas campaign is live in this country.
+    if (data.occasion === undefined) data.occasion = (await christmasLive(countryCode).catch(() => false)) ? "CHRISTMAS" : "NONE";
     const doc = new MarketingEmailModel({
       ...data, countryCode,
       language: data.language || (LANGS.includes(country?.language?.default) ? country.language.default : "en"),
@@ -193,6 +253,11 @@ export const updateMarketing = async (req, res) => {
     if (req.body.countryCode !== undefined && String(req.body.countryCode).toUpperCase() !== doc.countryCode) return fail(res, 403, "An email campaign's country cannot be changed.");
     const { data, errors } = validateMarketingInput(req.body, { partial: true });
     if (errors.length) return fail(res, 400, errors[0], { errors });
+    if (data.audience) {
+      const merged = { ...(doc.audience?.toObject?.() || {}), ...data.audience };
+      const refErr = await checkAudienceRefs(doc.countryCode, merged, doc._id);
+      if (refErr) return fail(res, 400, refErr);
+    }
     const flat = flatten("", data);
     for (const [k, v] of Object.entries(flat)) doc.set(k, v);
     doc.updatedBy = req.user._id;
@@ -210,7 +275,7 @@ export const duplicateMarketing = async (req, res) => {
     const src = loaded.doc.toObject();
     const copy = new MarketingEmailModel({
       countryCode: src.countryCode, name: `${src.name} (copy)`.slice(0, 120), subject: src.subject, preheader: src.preheader,
-      language: src.language, template: src.template, audience: src.audience, createdBy: req.user._id, updatedBy: req.user._id,
+      language: src.language, occasion: src.occasion || "NONE", template: src.template, audience: src.audience, createdBy: req.user._id, updatedBy: req.user._id,
     });
     history(copy, req, "DUPLICATED", String(src._id));
     await copy.save();
@@ -248,7 +313,7 @@ export const previewMarketing = async (req, res) => {
       if (error) return fail(res, error.status, error.message);
       const { data, errors } = validateMarketingInput(req.body, { partial: true });
       if (errors.length) return fail(res, 400, errors[0], { errors });
-      campaign = { countryCode, subject: data.subject || "", preheader: data.preheader || "", language: data.language || "en", template: data.template || {} };
+      campaign = { countryCode, subject: data.subject || "", preheader: data.preheader || "", language: data.language || "en", occasion: data.occasion || "NONE", template: data.template || {} };
     }
     const products = await loadFeaturedProducts(campaign);
     return ok(res, { subject: personalize(campaign.subject, { name: SAMPLE.name }), html: renderFor(campaign, products, SAMPLE) });
@@ -288,14 +353,17 @@ export const sendMarketing = async (req, res) => {
     const t = doc.template || {};
     if (!doc.subject || !(t.headline || t.body)) return fail(res, 400, "Add a subject and a headline or message before sending");
 
-    const aud = await buildAudience(doc.countryCode, doc.audience);
+    // Re-check the references at SEND time too: a list may have been archived since the draft was saved.
+    const refErr = await checkAudienceRefs(doc.countryCode, doc.audience?.toObject?.() || {}, doc._id);
+    if (refErr) return fail(res, 400, refErr);
+    const aud = await buildAudience(doc.countryCode, doc.audience, { selfId: doc._id });
     if (!aud.recipients.length) return fail(res, 400, "No eligible recipients in this country for the selected audience");
     if (aud.recipients.length > MAX_RECIPIENTS()) return fail(res, 400, `Audience of ${aud.recipients.length} exceeds the safety cap of ${MAX_RECIPIENTS()}. Narrow the audience.`);
 
     // Atomic DRAFT → SENDING: two clicks / two admins can never start the same send twice.
     const started = await MarketingEmailModel.findOneAndUpdate(
       { _id: doc._id, status: "DRAFT" },
-      { $set: { status: "SENDING", sendStartedAt: new Date(), sentBy: req.user._id, stats: { total: aud.recipients.length, sent: 0, failed: 0, skipped: 0, pending: aud.recipients.length } }, $push: { history: { at: new Date(), by: req.user._id, byName: req.user.name || req.user.email, action: "SEND_STARTED", note: `${aud.recipients.length} recipients` } } },
+      { $set: { status: "SENDING", sendStartedAt: new Date(), sentBy: req.user._id, audienceSnapshot: { at: new Date(), total: aud.recipients.length, bySource: aud.bySource, suppressed: aud.suppressed, invalid: aud.invalid, sources: doc.audience?.sources || [], listIds: (doc.audience?.listIds || []).map(String), remarketing: doc.audience?.remarketing?.campaignId ? { campaignId: String(doc.audience.remarketing.campaignId), segment: doc.audience.remarketing.segment } : null, customerTypes: doc.audience?.customerTypes || [] }, stats: { total: aud.recipients.length, sent: 0, failed: 0, skipped: 0, pending: aud.recipients.length } }, $push: { history: { at: new Date(), by: req.user._id, byName: req.user.name || req.user.email, action: "SEND_STARTED", note: `${aud.recipients.length} recipients` } } },
       { new: true },
     );
     if (!started) return fail(res, 409, "This campaign was already started");
@@ -345,6 +413,31 @@ export const listRecipients = async (req, res) => {
       RecipientModel.countDocuments(q),
     ]);
     return ok(res, rows, { pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 } });
+  } catch (err) { return fail(res, 500, err.message); }
+};
+
+// ── re-marketing: a new DRAFT aimed at people of an earlier, already-sent campaign ──
+export const remarketMarketing = async (req, res) => {
+  try {
+    const loaded = await loadEmail(req, res, req.params.id);
+    if (!loaded) return;
+    const { doc } = loaded;
+    if (doc.status === "DRAFT" || doc.status === "SENDING") return fail(res, 409, "Only a finished campaign (sent, failed or cancelled) can be re-marketed");
+    const segment = REMARKETING_SEGMENTS.includes(req.body?.segment) ? req.body.segment : "ALL";
+    const src = doc.toObject();
+    const copy = new MarketingEmailModel({
+      countryCode: src.countryCode,
+      name: `${src.name} — re-marketing`.slice(0, 120), subject: src.subject, preheader: src.preheader, language: src.language,
+      occasion: src.occasion || "NONE", template: src.template,
+      audience: { sources: ["REMARKETING"], customerTypes: [], verifiedOnly: true, listIds: [], remarketing: { campaignId: doc._id, segment } },
+      createdBy: req.user._id, updatedBy: req.user._id,
+    });
+    history(copy, req, "REMARKET_CREATED", `${segment} of ${String(doc._id)}`);
+    await copy.save();
+    history(doc, req, "REMARKETED", `${segment} → ${String(copy._id)}`);
+    await doc.save();
+    audit(req, "MARKETING_CREATE", `Created re-marketing draft from "${src.name}" (${segment})`, copy);
+    return ok(res, copy.toObject(), { message: "Re-marketing draft created" });
   } catch (err) { return fail(res, 500, err.message); }
 };
 

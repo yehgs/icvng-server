@@ -495,7 +495,9 @@ export async function loadSalesContacts(ctx) {
   const hq = await getHQCountry();
   const isHQ = hq?.code === ctx.countryCode;
   const q = { role: "ADMIN", subRole: { $in: CONTACT_ROLES }, status: "Active" };
-  if (isHQ) q.scope = "GLOBAL";
+  // HQ market: GLOBAL admins AND admins assigned to the HQ country itself
+  // (a Sales Agent assigned to Nigeria is a Nigeria contact even if scope=COUNTRY).
+  if (isHQ) q.$or = [{ scope: "GLOBAL" }, { scope: "COUNTRY", assignedCountry: ctx.countryCode }];
   else Object.assign(q, { scope: "COUNTRY", assignedCountry: ctx.countryCode });
   const users = await UserModel.find(q, "name email mobile avatar subRole").sort({ name: 1 }).limit(100).lean();
   return users.map(contactFromUser);
@@ -508,6 +510,14 @@ export async function loadSalesContacts(ctx) {
  *   override      → free-text fields applied on top ({name, role, phone, whatsapp, email}); override.none=true omits the person
  */
 export async function resolveBrochureContact({ ctx, contactUserId, override = {}, requester }) {
+  // A plain SALES agent is always the named contact on what they generate: the
+  // selection is IGNORED server-side (never trust the client), and identity
+  // fields (name/role/phone/email) cannot be overridden — only WhatsApp.
+  if (requester?.subRole === "SALES") {
+    const self = contactFromUser(requester);
+    const wa = typeof override?.whatsapp === "string" ? override.whatsapp.trim() : "";
+    return { id: "", name: "", role: "", phone: "", whatsapp: "", email: "", avatar: "", ...self, ...(wa ? { whatsapp: wa } : {}) };
+  }
   if (override?.none === true) return null;
   let base = null;
   if (contactUserId) {

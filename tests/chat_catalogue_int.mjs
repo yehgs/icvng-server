@@ -39,7 +39,7 @@ const mk = async (subRole, scope = "GLOBAL", assignedCountry = null, extra = {})
   return { u, h: { Authorization: `Bearer ${jwt.sign({ id: String(u._id) }, "testsecret")}` } };
 };
 const hqSales = await mk("SALES"), hqMgr = await mk("MANAGER"), it = await mk("IT"), dir = await mk("DIRECTOR"), acct = await mk("ACCOUNTANT");
-const tgMgr = await mk("MANAGER", "COUNTRY", "TG"), tgSales = await mk("SALES", "COUNTRY", "TG");
+const tgMgr = await mk("MANAGER", "COUNTRY", "TG"), tgSales = await mk("SALES", "COUNTRY", "TG"), tgSalesMgr = await mk("SALES_MANAGER", "COUNTRY", "TG"), tgAcct = await mk("ACCOUNTANT", "COUNTRY", "TG");
 
 await ExchangeRate.create({ baseCurrency: "NGN", targetCurrency: "XOF", rate: 0.4, source: "MANUAL", updatedBy: it.u._id });
 const cat = await Category.create({ name: "Coffee Beans", slug: "beans" });
@@ -68,7 +68,12 @@ assert.equal(r.body.data.sample[0].price, 4000); // 10000 NGN * 0.4
 r = await request(app).post("/api/admin/catalogue/pdf").set(tgMgr.h).send({ fields: { image: false } }).buffer().parse((res, cb) => { const c = []; res.on("data", (d) => c.push(d)); res.on("end", () => cb(null, Buffer.concat(c))); });
 assert.equal(r.status, 200); assert.match(r.headers["content-type"], /application\/pdf/); assert.equal(r.body.slice(0, 4).toString(), "%PDF"); assert.match(r.headers["content-disposition"], /catalogue-TG-fr-/);
 
-assert.equal((await request(app).post("/api/admin/catalogue/pdf").set(tgSales.h).send({})).status, 403, "foreign sales denied");
+// Country-scoped Sales (and Sales Manager) may operate the catalogue for THEIR OWN country only — locked to it.
+r = await request(app).post("/api/admin/catalogue/preview").set(tgSales.h).send({ country: "NG", language: "en" });
+assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.data.context.countryCode, "TG", "country-scoped sales cannot override country");
+assert.equal((await request(app).get("/api/admin/catalogue/options").set(tgSalesMgr.h)).status, 200, "country-scoped sales manager allowed");
+assert.equal((await request(app).post("/api/admin/catalogue/pdf").set(tgSales.h).send({ fields: { image: false } })).status, 200, "country sales can print own country");
+assert.equal((await request(app).get("/api/admin/catalogue/options").set(tgAcct.h)).status, 403, "other country-scoped roles still refused");
 assert.equal((await request(app).post("/api/admin/catalogue/pdf").set(acct.h).send({})).status, 403, "accountant denied");
 r = await request(app).post("/api/admin/catalogue/preview").set(hqSales.h).send({});
 assert.equal(r.body.data.context.countryCode, "NG"); assert.equal(r.body.data.total, 2);
@@ -92,7 +97,25 @@ assert.equal(r.status, 200, r.body.toString().slice(0, 200)); assert.equal(r.bod
 assert.match(r.headers["content-disposition"], /^inline; filename="brochure-TG-fr-/); assert.equal(r.headers["x-catalogue-count"], "1");
 r = await request(app).post("/api/admin/catalogue/brochure").set(tgMgr.h).send({ contactUserId: String(hqSales.u._id) });
 assert.equal(r.status, 400); assert.equal(r.body.code, "BAD_CONTACT");
-r = await request(app).post("/api/admin/catalogue/brochure").set(tgSales.h).send({}); assert.equal(r.status, 403);
+// Sales is auto-selected as the named contact and CANNOT pick anyone else (server ignores the selection).
+r = await request(app).get("/api/admin/catalogue/options").set(tgSales.h);
+assert.equal(r.body.data.brochure.canSelectContact, false); assert.equal(r.body.data.brochure.defaultContactId, String(tgSales.u._id));
+assert.deepEqual(r.body.data.brochure.contacts.map((c) => c.id), [String(tgSales.u._id)], "sales sees only themself");
+r = await request(app).get("/api/admin/catalogue/options").set(tgMgr.h);
+assert.equal(r.body.data.brochure.canSelectContact, true); assert.ok(r.body.data.brochure.contacts.length >= 2, "manager sees every TG contact");
+r = await request(app).get("/api/admin/catalogue/options").set(tgSalesMgr.h); assert.equal(r.body.data.brochure.canSelectContact, true);
+r = await request(app).get("/api/admin/catalogue/options").set(it.h); assert.equal(r.body.data.brochure.canSelectContact, true);
+{
+  const { resolveBrochureContact, resolveCatalogueContext } = await import("../services/catalogue/catalogueService.js");
+  const ctx = await resolveCatalogueContext({ countryScope: "TG" });
+  const mine = await resolveBrochureContact({ ctx, contactUserId: String(tgMgr.u._id), override: { name: "Someone Else", phone: "000", whatsapp: "+228 90" }, requester: tgSales.u });
+  assert.equal(mine.name, tgSales.u.name, "SALES cannot name another person"); assert.notEqual(mine.phone, "000"); assert.equal(mine.whatsapp, "+228 90", "only WhatsApp may be added");
+  const none = await resolveBrochureContact({ ctx, contactUserId: "", override: { none: true }, requester: tgSales.u });
+  assert.equal(none.name, tgSales.u.name, "SALES cannot print without their own name");
+  const picked = await resolveBrochureContact({ ctx, contactUserId: String(tgSales.u._id), override: {}, requester: tgSalesMgr.u });
+  assert.equal(picked.id, String(tgSales.u._id), "sales manager may pick any TG sales person");
+}
+r = await request(app).post("/api/admin/catalogue/brochure").set(tgSales.h).send({ fields: { image: false } }); assert.equal(r.status, 200, "country sales can generate a brochure for their country");
 r = await request(app).post("/api/admin/catalogue/brochure").set(hqSales.h).send({ contact: { none: true }, brochure: { layout: "list", cover: false, backCover: false }, fields: { image: false, price: false } }).buffer().parse(bin);
 assert.equal(r.status, 200); assert.match(r.headers["content-disposition"], /^attachment; filename="brochure-NG-/); assert.equal(r.headers["x-catalogue-count"], "2");
 console.log("brochure ✓");

@@ -31,6 +31,7 @@ import { renderCataloguePdf } from "../services/catalogue/cataloguePdf.js";
 import { renderBrochurePdf } from "../services/catalogue/brochurePdf.js";
 import { catalogueStrings } from "../services/catalogue/catalogueStrings.js";
 import { logActivity } from "../utils/activityLogger.js";
+import { CONTACT_SELECTOR_ROLES } from "../middleware/catalogueAccess.js";
 
 const fail = (res, err) => {
   const status = err instanceof CatalogueError ? err.status : 500;
@@ -51,14 +52,21 @@ export async function getCatalogueOptions(req, res) {
       country: req.query.country,
       language: req.query.language,
     });
-    const [filters, countries, contacts] = await Promise.all([
+    const [filters, countries, allContacts] = await Promise.all([
       loadFilterOptions(),
       printableCountries(req.countryScope),
       loadSalesContacts(ctx),
     ]);
-    const me = ["SALES", "SALES_MANAGER", "MANAGER"].includes(req.user?.subRole)
-      ? contacts.find((c) => c.id === String(req.user._id)) || null
-      : null;
+    const canSelectContact = CONTACT_SELECTOR_ROLES.includes(req.user?.subRole);
+    const selfId = String(req.user?._id || "");
+    const isSalesRole = ["SALES", "SALES_MANAGER", "MANAGER"].includes(req.user?.subRole);
+    // SALES sees only themself (auto-selected, locked); everyone else sees the list.
+    let contacts = allContacts;
+    if (!canSelectContact) {
+      const self = allContacts.find((c) => c.id === selfId);
+      contacts = self ? [self] : [];
+    }
+    const me = isSalesRole ? allContacts.find((c) => c.id === selfId) || null : null;
     return res.json({
       success: true,
       error: false,
@@ -72,6 +80,7 @@ export async function getCatalogueOptions(req, res) {
           company: ctx.company,
           contacts,
           defaultContactId: me?.id || "",
+          canSelectContact,
         },
         limits: { maxProducts: MAX_PRODUCTS, maxProductsWithImages: MAX_PRODUCTS_WITH_IMAGES },
         context: {

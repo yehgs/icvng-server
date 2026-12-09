@@ -7,7 +7,10 @@ import mongoose from "mongoose";
 import { countryField } from "../config/countrySchema.js";
 
 export const MARKETING_STATUSES = ["DRAFT", "SENDING", "SENT", "FAILED", "CANCELLED"];
-export const AUDIENCE_SOURCES = ["USERS", "CUSTOMERS", "SUBSCRIBERS"];
+export const AUDIENCE_SOURCES = ["USERS", "CUSTOMERS", "SUBSCRIBERS", "LISTS", "REMARKETING"];
+export const DEFAULT_AUDIENCE_SOURCES = ["USERS", "CUSTOMERS", "SUBSCRIBERS"]; // what a new campaign starts with
+export const REMARKETING_SEGMENTS = ["ALL", "SENT", "NOT_DELIVERED"]; // NOT_DELIVERED = FAILED + SKIPPED + never reached
+export const OCCASIONS = ["NONE", "CHRISTMAS"]; // CHRISTMAS → Santa-hat logo in the e-mail header
 
 const historySchema = new mongoose.Schema(
   { at: Date, by: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, byName: String, action: String, note: String },
@@ -31,8 +34,16 @@ const marketingEmailSchema = new mongoose.Schema(
       footerNote: { type: String, trim: true, maxlength: 300, default: "" },
       productIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "product" }],
     },
+    occasion: { type: String, enum: OCCASIONS, default: "NONE" },
     audience: {
-      sources: { type: [String], enum: AUDIENCE_SOURCES, default: AUDIENCE_SOURCES },
+      sources: { type: [String], enum: AUDIENCE_SOURCES, default: DEFAULT_AUDIENCE_SOURCES },
+      // Imported spreadsheet lists (source LISTS). Same country as the campaign — checked on save AND at send.
+      listIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "MarketingList" }],
+      // Re-marketing (source REMARKETING): people from an EARLIER campaign of this country.
+      remarketing: {
+        campaignId: { type: mongoose.Schema.Types.ObjectId, ref: "MarketingEmail", default: null },
+        segment: { type: String, enum: REMARKETING_SEGMENTS, default: "ALL" },
+      },
       customerTypes: { type: [String], enum: ["BTC", "BTB"], default: [] }, // [] = all
       verifiedOnly: { type: Boolean, default: true },
     },
@@ -44,6 +55,9 @@ const marketingEmailSchema = new mongoose.Schema(
       skipped: { type: Number, default: 0 },
       pending: { type: Number, default: 0 },
     },
+    // Frozen when the send starts, so history shows exactly WHO the audience was made of (lists, re-marketing, filters)
+    // even after lists are archived or the earlier campaign is cleaned up.
+    audienceSnapshot: { type: mongoose.Schema.Types.Mixed, default: undefined },
     sendStartedAt: { type: Date, default: null },
     sendCompletedAt: { type: Date, default: null },
     sentBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

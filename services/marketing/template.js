@@ -15,6 +15,7 @@ export const escapeHtml = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
+export const CHRISTMAS_LOGO_PATH = "/brand/i-coffee-xmas-logo.png";
 
 /** Footer / button wording per language (storefront languages en / fr / it). */
 export const STRINGS = {
@@ -126,6 +127,9 @@ export function buildMarketingEmailHtml({ countryCode, campaign, products = [], 
   const t = campaign.template || {};
   const accent = HEX.test(t.accentColor || "") ? t.accentColor : "#8B4513";
   const ctx = { name: recipient.name, shopName: siteName };
+  // Christmas e-mails carry the Santa-hat logo (hosted on the storefront's own domain: client/public/brand/).
+  const christmas = campaign.occasion === "CHRISTMAS";
+  const christmasLogoUrl = `https://${domain}${CHRISTMAS_LOGO_PATH}`;
 
   const headline = escapeHtml(personalize(t.headline, ctx));
   const bodyHtml = renderBody(personalize(t.body, ctx), domain, accent);
@@ -149,9 +153,13 @@ export function buildMarketingEmailHtml({ countryCode, campaign, products = [], 
   <span style="display:none;max-height:0;overflow:hidden;opacity:0;">${preheader}</span>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f0ec;"><tr><td align="center" style="padding:20px 10px;">
     <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;">
-      <tr><td align="center" style="background:${accent};padding:22px 20px;">
+      ${christmas
+        ? `<tr><td align="center" style="background:#ffffff;padding:22px 20px 14px;border-bottom:4px solid ${accent};">
+        <a href="https://${domain}" style="text-decoration:none;"><img src="${escapeHtml(christmasLogoUrl)}" alt="${escapeHtml(siteName)}" width="260" style="display:block;margin:0 auto;width:260px;max-width:100%;height:auto;border:0;" /></a>
+      </td></tr>`
+        : `<tr><td align="center" style="background:${accent};padding:22px 20px;">
         <a href="https://${domain}" style="color:#ffffff;text-decoration:none;font-size:22px;font-weight:bold;letter-spacing:.5px;">&#9749; ${escapeHtml(siteName)}</a>
-      </td></tr>
+      </td></tr>`}
       ${hero ? `<tr><td><img src="${escapeHtml(hero)}" alt="" width="600" style="display:block;width:100%;height:auto;" /></td></tr>` : ""}
       <tr><td style="padding:28px 28px 8px;">
         <p style="margin:0 0 6px;font-size:14px;color:#777;">${escapeHtml(L.hello)} ${escapeHtml(greetName)},</p>
