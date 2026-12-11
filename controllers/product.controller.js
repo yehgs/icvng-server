@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { notifyRequestersProductAvailable } from "../services/productRequestNotify.js";
 import ProductModel from "../models/product.model.js";
 import SubCategoryModel from "../models/subCategory.model.js";
 import CategoryModel from "../models/category.model.js";
@@ -48,16 +49,21 @@ import { sortAlpha } from "../utils/alphaSort.js";
 //       count as stock.)
 //
 // `productAvailability` (the "Product Available for Sale" checkbox) is a
-// SEPARATE, independent switch — an admin explicitly marking a product
-// discontinued. It does not affect the purchasability check above, but it
-// changes what happens when the rule above fails:
-//   - Listings (home/shop/search/carousel/category) always require BOTH
-//     purchasable AND productAvailability !== false.
-//   - The single-product detail page is fetchable if EITHER purchasable OR
-//     productAvailability === false — so a discontinued product still
-//     loads (to show the "join the waitlist" screen), but a product that's
-//     merely missing its pricing/stock setup 404s instead of rendering a
-//     confusing "why can't I buy this" page.
+// SEPARATE, independent switch — an admin marking a product as no longer
+// in production / not for sale. It does not affect the purchasability
+// check above, but it changes how the product is presented:
+//   - Storefront listings (home/shop/search/carousel/category) SHOW a
+//     product with productAvailability === false (published products only).
+//     The card and detail page render "not available — request this
+//     product", purchase is blocked (cart/order controllers reject it), and
+//     customers who request it are emailed when it comes back
+//     (services/productRequestNotify.js).
+//   - A product with productAvailability !== false must still be
+//     purchasable (rule above) to appear — one that is merely missing its
+//     pricing/stock setup stays hidden and 404s on the detail page.
+//   - Revenue surfaces that must only ever promote things that can be
+//     bought (campaign landing/products, SEO sitemap) use the strict
+//     buildSellableVisibilityFilter instead.
 // ──────────────────────────────────────────────────────────────────────────
 
 const isMachineType = (productType) => productType === "MACHINE";
@@ -93,25 +99,26 @@ const buildPurchasableOr = async () => [
   },
 ];
 
-// STRICT — for every listing endpoint (home, shop, search, carousel,
-// category pages, related products, featured, etc.). A discontinued
-// product never appears here even if its pricing happens to still qualify.
+// STOREFRONT listings (home, shop, search, carousel, category pages,
+// related products, featured, etc.) and the single-product detail fetch.
+// Published products that are either explicitly marked "not available for
+// sale" (shown with a request-this-product button) or genuinely purchasable.
 export const buildClientVisibilityFilter = async () => ({
+  publish: "PUBLISHED",
+  $or: [{ productAvailability: false }, ...(await buildPurchasableOr())],
+});
+
+// STRICT — only products a customer can actually buy right now. Used by
+// surfaces that must not promote unbuyable products (campaign pages,
+// sitemap).
+export const buildSellableVisibilityFilter = async () => ({
   publish: "PUBLISHED",
   productAvailability: { $ne: false },
   $or: await buildPurchasableOr(),
 });
 
-// LENIENT — for the single-product detail fetch only. A discontinued
-// product is still fetchable (so the storefront can render the "join the
-// waitlist" screen for it) even though it's hidden from every listing.
-const buildProductDetailFilter = async () => {
-  const purchasableOr = await buildPurchasableOr();
-  return {
-    publish: "PUBLISHED",
-    $or: [{ productAvailability: false }, ...purchasableOr],
-  };
-};
+// Single-product detail fetch: identical to the storefront listing filter.
+const buildProductDetailFilter = buildClientVisibilityFilter;
 
 // JS-level mirror of the purchasability rule, for use outside Mongo queries
 // (create/update draft-forcing, admin visibility badges). Takes a plain
@@ -1460,6 +1467,19 @@ export const updateProductDetails = async (request, response) => {
     ).populate(
       "category subCategory brand tags attributes compatibleSystem producer createdBy updatedBy relatedProducts",
     );
+
+    // Product came back "available for sale": tell everyone who asked for it.
+    // Fire-and-forget — email sending must never slow or fail the save.
+    if (
+      updateProduct &&
+      updateProduct.publish === "PUBLISHED" &&
+      existingProduct.productAvailability === false &&
+      updateProduct.productAvailability === true
+    ) {
+      notifyRequestersProductAvailable(updateProduct).catch((err) =>
+        console.error("[productRequest] notify on availability:", err.message),
+      );
+    }
 
     logActivity({
       userId: request.user?._id,

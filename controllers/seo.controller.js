@@ -22,7 +22,7 @@ import CategoryModel from "../models/category.model.js";
 import BrandModel from "../models/brand.model.js";
 import BlogPostModel from "../models/blog-post.model.js";
 import SitePageModel from "../models/sitePage.model.js";
-import { buildClientVisibilityFilter } from "./product.controller.js";
+import { buildSellableVisibilityFilter as buildClientVisibilityFilter } from "./product.controller.js";
 
 const PRODUCTS_PER_SITEMAP = 5000;
 const CACHE = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";

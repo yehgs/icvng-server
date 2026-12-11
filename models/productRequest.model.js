@@ -32,6 +32,8 @@ const productRequestSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    // Set when the customer was emailed that the product is available again.
+    notifiedAt: { type: Date, default: null },
   },
   {
     timestamps: true,

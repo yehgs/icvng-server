@@ -48,7 +48,7 @@ import {
   campaignProductFilter,
 } from "../services/campaignPricing.js";
 import { localizeList, localizeOne, translateEntity } from "../utils/translationService.js";
-import { buildClientVisibilityFilter } from "./product.controller.js";
+import { buildSellableVisibilityFilter as buildClientVisibilityFilter } from "./product.controller.js";
 
 const ok = (res, data, extra = {}) => res.json({ success: true, error: false, data, ...extra });
 const fail = (res, status, message, extra = {}) =>
